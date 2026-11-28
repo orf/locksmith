@@ -59,7 +59,7 @@ jobs:
         uses: cargo-bins/cargo-binstall@main
 
       - name: Install Dioxus CLI
-        run: cargo binstall -y --no-confirm dioxus-cli@0.7.11
+        run: cargo binstall -y dioxus-cli@0.7.11
 
       - name: Build static web bundle
         working-directory: web
