@@ -22,21 +22,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Configure GitHub Pages
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Setup Node.js (for unkernel pgdata pre-generation)
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '24'
 
       - name: Cache pre-initialized pgdata snapshots
         id: pgdata-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: web/public/pgdata
           key: pgdata-v2-${{ hashFiles('web/scripts/generate-pgdata.mjs', 'web/src/init_postgres.sh') }}
@@ -48,7 +48,7 @@ jobs:
           node web/scripts/generate-pgdata.mjs
 
       - name: Setup Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: wasm32-unknown-unknown
 
@@ -87,7 +87,7 @@ jobs:
 
       - name: Upload GitHub Pages artifact
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@v4
+        uses: actions/upload-pages-artifact@v5
         with:
           path: target/dx/locksmith-web/release/web/public
 
@@ -101,4 +101,4 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
