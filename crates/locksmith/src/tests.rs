@@ -1,6 +1,6 @@
-use crate::TableObject;
 use crate::introspection::Introspector;
 use crate::locker::Locker;
+use crate::{TableObject, TcpConnector};
 use anyhow::Context;
 use testcontainers_modules::postgres;
 use testcontainers_modules::postgres::Postgres;
@@ -29,8 +29,12 @@ pub async fn start_test_postgres() -> (ContainerAsync<Postgres>, String) {
 }
 
 /// Create a locker, and lock the given tables.
-pub async fn lock_tables(dsn: &str, tables: impl IntoIterator<Item = &str>) -> Locker {
-    let mut locker = Locker::new(dsn).await.unwrap();
+pub async fn lock_tables(
+    dsn: &str,
+    tables: impl IntoIterator<Item = &str>,
+) -> Locker<tokio_postgres::Socket> {
+    let connector = TcpConnector::new(dsn);
+    let mut locker = Locker::connect(&connector).await.unwrap();
     let names: Vec<_> = tables.into_iter().map(TableObject::from).collect();
     locker.lock_tables(&names).await.unwrap();
     locker
@@ -39,7 +43,8 @@ pub async fn lock_tables(dsn: &str, tables: impl IntoIterator<Item = &str>) -> L
 /// Check that a given table exists in the test database.
 pub async fn table_exists(dsn: &str, table: impl Into<TableObject>) -> bool {
     let table = table.into();
-    let mut introspector = Introspector::new(dsn).await.unwrap();
+    let connector = TcpConnector::new(dsn);
+    let mut introspector = Introspector::connect(&connector).await.unwrap();
     let tables = introspector.list_tables().await.unwrap();
     tables.into_iter().any(|t| t == table)
 }

@@ -1,27 +1,38 @@
 use crate::ConnectionID;
-use crate::objects::{TableLock, TableObject};
+use crate::connector::{PgConnector, PgStream, drive};
+use crate::objects::{Lock, TableLock, TableObject};
 use anyhow::Context;
-use sqlx::{AssertSqlSafe, Connection, PgConnection, query, query_as, raw_sql};
+use tokio_postgres::tls::NoTlsStream;
+use tokio_postgres::{Client, Connection};
 use tracing::trace;
 
 /// A [Locker] manages Postgres table locks in a transaction.
 /// It provides two methods: [Locker::lock_tables] and [Locker::list_connection_locks].
-pub struct Locker {
-    conn: PgConnection,
+pub struct Locker<S: PgStream> {
+    client: Client,
+    connection: Connection<S, NoTlsStream>,
 }
 
-impl Locker {
-    /// Construct a new [Locker] with a connection to the Postgres database at `dsn`.
-    pub async fn new(dsn: &str) -> anyhow::Result<Self> {
-        let mut conn = PgConnection::connect(dsn)
-            .await
-            .context("Creating connection")?;
-        conn.ping().await.context("Pinging postgres")?;
-        query!("BEGIN;")
-            .execute(&mut conn)
-            .await
-            .context("Starting transaction")?;
-        Ok(Self { conn })
+impl<S: PgStream> Locker<S> {
+    /// Construct a new [Locker] using the given [`PgConnector`].
+    pub async fn connect<C>(connector: &C) -> anyhow::Result<Self>
+    where
+        C: PgConnector<Stream = S>,
+    {
+        let (client, mut connection) = connector.connect().await?;
+        drive(
+            &mut connection,
+            client.simple_query("SELECT 1"),
+            "Pinging postgres",
+        )
+        .await?;
+        drive(
+            &mut connection,
+            client.batch_execute("BEGIN;"),
+            "Starting transaction",
+        )
+        .await?;
+        Ok(Self { client, connection })
     }
 
     /// Lock a set of tables, by name, in the database with `ACCESS EXCLUSIVE MODE`.
@@ -33,10 +44,13 @@ impl Locker {
             trace!(?table, "Locking table");
             let escaped_name = table.name.replace('"', "\"\"");
             let lock_query = format!("LOCK TABLE \"{escaped_name}\" IN ACCESS EXCLUSIVE MODE;");
-            raw_sql(AssertSqlSafe(lock_query))
-                .execute(&mut self.conn)
-                .await
-                .with_context(|| format!("Query error while locking {table:?}"))?;
+            drive(
+                &mut self.connection,
+                self.client.batch_execute(&lock_query),
+                "Query error while locking table",
+            )
+            .await
+            .with_context(|| format!("Query error while locking {table:?}"))?;
         }
         Ok(())
     }
@@ -47,49 +61,60 @@ impl Locker {
         &mut self,
         connection_id: ConnectionID,
     ) -> anyhow::Result<Vec<TableLock>> {
-        query_as!(
-            TableLock,
-            r#"
-            select relation::regclass::text as "table!", mode as "lock!"
-            from pg_locks l
-            join pg_class c ON l.relation = c.oid
-            join pg_namespace n ON c.relnamespace = n.oid
+        const SQL: &str = r#"
+            SELECT relation::regclass::text, mode::text
+            FROM pg_locks l
+            JOIN pg_class c ON l.relation = c.oid
+            JOIN pg_namespace n ON c.relnamespace = n.oid
             WHERE l.pid = $1
               AND n.nspname = current_schema()
               AND c.relkind IN ('r', 'p')
               AND l.locktype = 'relation'
               AND l.mode IS NOT NULL
               AND database = (SELECT oid FROM pg_database WHERE datname = current_database());
-            "#,
-            connection_id.0
+        "#;
+        let rows = drive(
+            &mut self.connection,
+            self.client.query(SQL, &[&connection_id.0]),
+            "Query error while listing connection locks",
         )
-        .fetch_all(&mut self.conn)
         .await
         .with_context(|| {
             format!("Query error while listing connection locks for {connection_id:?}")
-        })
+        })?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| TableLock {
+                table: TableObject { name: row.get(0) },
+                lock: Lock::from(row.get::<_, String>(1)),
+            })
+            .collect())
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use crate::tests::start_test_postgres;
-
+    use crate::connector::drive;
     use crate::locker::Locker;
-    use crate::{ConnectionID, Lock, TableLock};
-    use sqlx::query_scalar;
+    use crate::tests::start_test_postgres;
+    use crate::{ConnectionID, Lock, TableLock, TcpConnector};
     use tracing_test::traced_test;
 
     #[traced_test]
     #[tokio::test]
     async fn test_list_connection_locks() {
         let (_container, dsn) = start_test_postgres().await;
-        let mut locker = Locker::new(&dsn).await.unwrap();
-        let connection_id = query_scalar!(r#"select pg_backend_pid() as "pid!""#)
-            .fetch_one(&mut locker.conn)
-            .await
-            .map(ConnectionID)
-            .unwrap();
+        let connector = TcpConnector::new(&dsn);
+        let mut locker = Locker::connect(&connector).await.unwrap();
+        let row = drive(
+            &mut locker.connection,
+            locker.client.query_one("SELECT pg_backend_pid()", &[]),
+            "Retrieving backend PID",
+        )
+        .await
+        .unwrap();
+        let connection_id = ConnectionID(row.get(0));
 
         let orders_table = "orders".into();
         locker.lock_tables([&orders_table]).await.unwrap();

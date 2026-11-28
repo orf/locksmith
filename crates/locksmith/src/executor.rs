@@ -1,41 +1,35 @@
 use crate::ConnectionID;
+use crate::connector::{PgConnector, PgStream, drive};
 use anyhow::{Context, bail};
 use std::pin::pin;
 use tokio_postgres::tls::NoTlsStream;
-use tokio_postgres::{AsyncMessage, Client, Connection, NoTls, Socket};
+use tokio_postgres::{AsyncMessage, Client, Connection};
 use tracing::{debug, trace};
 
 /// A [StatementExecutor] is a client for executing statements on a Postgres database.
 /// It provides a method, [StatementExecutor::check_statement_for_locks], which executes a statement
 /// and returns true if the statement was blocked by a lock.
-pub struct StatementExecutor {
+pub struct StatementExecutor<S: PgStream> {
     client: Client,
-    connection: Connection<Socket, NoTlsStream>,
+    connection: Connection<S, NoTlsStream>,
     connection_id: ConnectionID,
 }
 
-impl StatementExecutor {
-    /// Create a new [StatementExecutor] with a connection to the Postgres database at `dsn`.
-    pub async fn new(dsn: &str) -> anyhow::Result<Self> {
-        // We have to use [tokio-postgres](https://crates.io/crates/tokio-postgres) for this, because
-        // sqlx does not give us the ability to receive NOTICE messages from the server.
-        let (client, mut connection) = tokio_postgres::connect(dsn, NoTls)
-            .await
-            .context("Creating connection")?;
+impl<S: PgStream> StatementExecutor<S> {
+    /// Create a new [StatementExecutor] using the given [`PgConnector`].
+    pub async fn connect<C>(connector: &C) -> anyhow::Result<Self>
+    where
+        C: PgConnector<Stream = S>,
+    {
+        let (client, mut connection) = connector.connect().await.context("Creating connection")?;
 
-        // There are some peculiarities when using tokio-postgres compared to sqlx, namely that the
-        // client and the connection are separate and need to be driven separately.
-        // We do this by using `tokio::select!` to drive them both in parallel.
-        // If the connection future ever finishes before the client future then we bail out.
-        let connection_id = tokio::select! {
-            row = client.query_one("SELECT pg_backend_pid()", &[]) => {
-                let row = row.context("Query error while retrieving connection ID")?;
-                ConnectionID(row.get(0))
-            },
-            _ = &mut connection => {
-                bail!("Connection unexpectedly finished: retrieving connection ID")
-            }
-        };
+        let row = drive(
+            &mut connection,
+            client.query_one("SELECT pg_backend_pid()", &[]),
+            "Query error while retrieving connection ID",
+        )
+        .await?;
+        let connection_id = ConnectionID(row.get(0));
 
         // These statements are necessary to enable logging of lock waits. See
         // `detect_if_statement_blocks` for the implementation details.
@@ -45,12 +39,12 @@ impl StatementExecutor {
             SET deadlock_timeout='1ms';
             SET client_min_messages='log';
         "#;
-        tokio::select! {
-            setup_result = client.batch_execute(SETUP_STATEMENTS) => {
-                setup_result.context("Query error while executing setup statement")?
-            },
-            _ = &mut connection => bail!("Connection unexpectedly finished: executing setup statement")
-        }
+        drive(
+            &mut connection,
+            client.batch_execute(SETUP_STATEMENTS),
+            "Query error while executing setup statement",
+        )
+        .await?;
 
         Ok(Self {
             client,
@@ -60,8 +54,8 @@ impl StatementExecutor {
     }
 
     /// Attempt to terminate the backend connection. This is best-effort.
-    pub async fn attempt_termination(&self) {
-        self.client.cancel_token().cancel_query(NoTls).await.ok();
+    pub async fn attempt_termination<C: PgConnector>(&self, connector: &C) {
+        connector.cancel(&self.client).await;
     }
 
     /// Get the connection ID for this [StatementExecutor].
@@ -69,7 +63,7 @@ impl StatementExecutor {
         self.connection_id
     }
 
-    /// the statement was blocked by a lock.
+    /// Check whether executing the statement (and committing) is blocked by a lock.
     ///
     /// Postgres takes some locks when `COMMIT`ing a transaction, so this method will also attempt
     /// to commit the transaction after executing the statement.
@@ -89,11 +83,11 @@ impl StatementExecutor {
         Ok(false)
     }
 
-    /// Detect if a statement is blocked by a lock. This
+    /// Detect if a statement is blocked by a lock.
     ///
     /// The implementation of this method relies on a Postgres server feature called
     /// [log_lock_waits](https://pgpedia.info/l/log_lock_waits.html).
-    /// In [StatementExecutor::new] we enable this option for our transaction, which causes the
+    /// In [StatementExecutor::connect] we enable this option for our transaction, which causes the
     /// server to send us a NOTICE message if the statement is blocked by a lock.
     /// Server messages are delivered asynchronously to the [Connection], so we poll both the
     /// [Connection] and the [Client] in parallel to drive the query and receive messages.
@@ -135,7 +129,6 @@ impl StatementExecutor {
                                     return Ok(true)
                                 }
                             }
-
                         }
                     }
                 }
@@ -144,9 +137,9 @@ impl StatementExecutor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-
+    use crate::TcpConnector;
     use crate::executor::StatementExecutor;
     use crate::tests::{lock_tables, start_test_postgres, table_exists};
     use tracing_test::traced_test;
@@ -155,14 +148,17 @@ mod tests {
     #[tokio::test]
     async fn test_get_connection_id() {
         let (_container, dsn) = start_test_postgres().await;
-        let executor = StatementExecutor::new(&dsn).await.unwrap();
+        let connector = TcpConnector::new(&dsn);
+        let executor = StatementExecutor::connect(&connector).await.unwrap();
         assert!(executor.connection_id.0 > 0)
     }
+
     #[traced_test]
     #[tokio::test]
     async fn test_check_statement_does_not_commit_if_blocked() {
         let (_container, dsn) = start_test_postgres().await;
-        let mut executor = StatementExecutor::new(&dsn).await.unwrap();
+        let connector = TcpConnector::new(&dsn);
+        let mut executor = StatementExecutor::connect(&connector).await.unwrap();
         let _locker = lock_tables(&dsn, ["orders"]).await;
         let is_blocked = executor
             .check_statement_for_locks("drop table orders;")
@@ -176,7 +172,8 @@ mod tests {
     #[tokio::test]
     async fn test_check_statement_commits() {
         let (_container, dsn) = start_test_postgres().await;
-        let mut executor = StatementExecutor::new(&dsn).await.unwrap();
+        let connector = TcpConnector::new(&dsn);
+        let mut executor = StatementExecutor::connect(&connector).await.unwrap();
         let is_blocked = executor
             .check_statement_for_locks("drop table orders;")
             .await
@@ -189,7 +186,8 @@ mod tests {
     #[tokio::test]
     async fn test_check_statement_with_invalid_sql() {
         let (_container, dsn) = start_test_postgres().await;
-        let mut executor = StatementExecutor::new(&dsn).await.unwrap();
+        let connector = TcpConnector::new(&dsn);
+        let mut executor = StatementExecutor::connect(&connector).await.unwrap();
         assert!(executor.check_statement_for_locks("foobar").await.is_err());
     }
 
@@ -197,9 +195,10 @@ mod tests {
     #[tokio::test]
     async fn test_is_statement_blocked() {
         let (_container, dsn) = start_test_postgres().await;
+        let connector = TcpConnector::new(&dsn);
 
         assert!(
-            !StatementExecutor::new(&dsn)
+            !StatementExecutor::connect(&connector)
                 .await
                 .unwrap()
                 .detect_if_statement_blocks("select * from customers")
@@ -210,7 +209,7 @@ mod tests {
         let _locker = lock_tables(&dsn, ["customers"]).await;
 
         assert!(
-            StatementExecutor::new(&dsn)
+            StatementExecutor::connect(&connector)
                 .await
                 .unwrap()
                 .detect_if_statement_blocks("select * from customers")
