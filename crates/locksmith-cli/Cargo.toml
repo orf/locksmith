@@ -10,17 +10,17 @@ readme = "../../README.md"
 
 [dependencies]
 locksmith = { path = "../locksmith", version = "0.2.3" }
-tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 clio = { version = "0.3.5", features = ["clap-parse"] }
-clap = { version = "4.5.27", features = ["derive", "env"] }
-anyhow = "1.0.95"
-serde_json = "1.0.138"
-tokio = { version = "1.43.0", features = ["full"] }
-tracing = { version = "0.1.41", features = ["async-await"] }
-testcontainers-modules = { version = "0.13.0", features = ["postgres", "watchdog"] }
-askama = "0.14.0"
-itertools = "0.14.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+anyhow = "1.0.105"
+serde_json = "1.0.154"
+tokio = { version = "1.54.1", features = ["full"] }
+tracing = { version = "0.1.44", features = ["async-await"] }
+testcontainers-modules = { version = "0.15.0", features = ["postgres", "watchdog"] }
+askama = "0.16.1"
+itertools = "0.15.0"
 
 [dev-dependencies]
-assert_cmd = "2.0.16"
-serde_json = "1.0.138"
+assert_cmd = "2.2.2"
+serde_json = "1.0.154"

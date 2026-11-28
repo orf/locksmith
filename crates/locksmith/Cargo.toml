@@ -7,16 +7,16 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde = { version = "1.0", features = ["derive"] }
-anyhow = "1.0.95"
-tracing = { version = "0.1.41", features = ["async-await"] }
-sqlx = { version = "0.8.3", features = ["runtime-tokio", "postgres", "macros", "time"] }
-derive_more = { version = "2.0.1", features = ["from"] }
-tokio-postgres = "0.7.13"
-tokio = { version = "1.43.0", features = ["macros"] }
+serde = { version = "1.0.229", features = ["derive"] }
+anyhow = "1.0.105"
+tracing = { version = "0.1.44", features = ["async-await"] }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "postgres", "macros", "time"] }
+derive_more = { version = "2.1.1", features = ["from"] }
+tokio-postgres = "0.7.18"
+tokio = { version = "1.54.1", features = ["macros"] }
 
 [dev-dependencies]
-tracing-test = "0.2.5"
-testcontainers-modules = { version = "0.13.0", features = ["postgres"] }
-tokio = {version = "1.48.0", features = ["full"]}
-serde_json = "1.0.138"
+tracing-test = "0.2.6"
+testcontainers-modules = { version = "0.15.0", features = ["postgres"] }
+tokio = { version = "1.54.1", features = ["full"] }
+serde_json = "1.0.154"

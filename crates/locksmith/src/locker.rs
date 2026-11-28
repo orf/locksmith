@@ -1,7 +1,7 @@
 use crate::ConnectionID;
 use crate::objects::{TableLock, TableObject};
 use anyhow::Context;
-use sqlx::{Connection, Executor, PgConnection, query, query_as};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, query, query_as, raw_sql};
 use tracing::trace;
 
 /// A [Locker] manages Postgres table locks in a transaction.
@@ -31,9 +31,10 @@ impl Locker {
     ) -> anyhow::Result<()> {
         for table in tables {
             trace!(?table, "Locking table");
-            let lock_query = format!("LOCK TABLE \"{}\" IN ACCESS EXCLUSIVE MODE;", table.name);
-            self.conn
-                .execute(lock_query.as_str())
+            let escaped_name = table.name.replace('"', "\"\"");
+            let lock_query = format!("LOCK TABLE \"{escaped_name}\" IN ACCESS EXCLUSIVE MODE;");
+            raw_sql(AssertSqlSafe(lock_query))
+                .execute(&mut self.conn)
                 .await
                 .with_context(|| format!("Query error while locking {table:?}"))?;
         }
