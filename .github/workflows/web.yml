@@ -1,0 +1,104 @@
+---
+name: Publish Web App to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Configure GitHub Pages
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Setup Node.js (for unkernel pgdata pre-generation)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Cache pre-initialized pgdata snapshots
+        id: pgdata-cache
+        uses: actions/cache@v4
+        with:
+          path: web/public/pgdata
+          key: pgdata-v2-${{ hashFiles('web/scripts/generate-pgdata.mjs', 'web/src/init_postgres.sh') }}
+
+      - name: Pre-generate pgdata snapshots (PG 13–18)
+        if: steps.pgdata-cache.outputs.cache-hit != 'true'
+        run: |
+          npm --prefix web/scripts ci --no-audit --no-fund || npm --prefix web/scripts install --no-audit --no-fund
+          node web/scripts/generate-pgdata.mjs
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install Dioxus CLI
+        run: cargo binstall -y --no-confirm dioxus-cli@0.7.11
+
+      - name: Build static web bundle
+        working-directory: web
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          if [ -n "$PAGES_ORIGIN" ]; then
+            BASE_PATH="${PAGES_BASE_PATH#/}"
+          else
+            BASE_PATH="$REPO_NAME"
+          fi
+          if [ -n "$BASE_PATH" ]; then
+            dx build --platform web --release --base-path "$BASE_PATH"
+          else
+            dx build --platform web --release
+          fi
+
+      - name: Prepare GitHub Pages output
+        run: |
+          OUT=target/dx/locksmith-web/release/web/public
+          touch "$OUT/.nojekyll"
+          cp "$OUT/index.html" "$OUT/404.html"
+
+      - name: Upload GitHub Pages artifact
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: target/dx/locksmith-web/release/web/public
+
+  deploy:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

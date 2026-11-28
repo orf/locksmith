@@ -1,0 +1,10 @@
+{
+  "name": "locksmith-pgdata-gen",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "fzstd": "^0.1.1",
+    "unkernel": "0.2.0-261127-3b71fa5",
+    "xz-decompress": "^0.2.3"
+  }
+}

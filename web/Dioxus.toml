@@ -1,0 +1,9 @@
+[application]
+name = "locksmith-web"
+
+[web.app]
+title = "Locksmith — PostgreSQL Lock Inspector (WASM)"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]

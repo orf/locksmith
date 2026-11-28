@@ -1,0 +1,3 @@
+# Override any global [build] rustflags (e.g. target-cpu=native) when targeting wasm32.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-cpu=generic"]
